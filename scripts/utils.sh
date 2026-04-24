@@ -339,12 +339,15 @@ get_file_hash() {
 # Creates a single compressed archive of all settings
 
 # Items to include in bundle (relative to CLAUDE_DIR)
-# Note: "skills" is handled specially via manifest, not full content
+# Note: "skills" is handled specially via manifest or full sync depending on config
+# Note: "plugins-config" is handled specially (individual files from plugins/)
 BUNDLE_ITEMS=(
     "settings.json"
     "CLAUDE.md"
     "agents"
     "commands"
+    "rules"
+    "hooks"
 )
 
 # === Skill Manifest Operations ===
@@ -523,7 +526,32 @@ create_settings_bundle() {
         fi
     done
 
-    # Create skills manifest if skills is in filter (or no filter)
+    # Handle plugins-config (specific files from plugins/)
+    local include_plugins_config=true
+    if [ ${#filter_items[@]} -gt 0 ]; then
+        include_plugins_config=false
+        for f in "${filter_items[@]}"; do
+            if [ "$f" = "plugins-config" ]; then
+                include_plugins_config=true
+                break
+            fi
+        done
+    fi
+
+    if [ "$include_plugins_config" = true ]; then
+        local has_plugin_config=false
+        for pf in known_marketplaces.json blocklist.json; do
+            if [ -f "$CLAUDE_DIR/plugins/$pf" ]; then
+                if [ "$has_plugin_config" = false ]; then
+                    mkdir -p "$bundle_dir/plugins-config"
+                    has_plugin_config=true
+                fi
+                cp "$CLAUDE_DIR/plugins/$pf" "$bundle_dir/plugins-config/$pf"
+            fi
+        done
+    fi
+
+    # Handle skills: manifest-only (default) or full sync
     local include_skills=true
     if [ ${#filter_items[@]} -gt 0 ]; then
         include_skills=false
@@ -535,20 +563,43 @@ create_settings_bundle() {
         done
     fi
 
+    local skills_mode="manifest"
     if [ "$include_skills" = true ] && [ -d "$CLAUDE_DIR/skills" ] && [ "$(ls -A "$CLAUDE_DIR/skills" 2>/dev/null)" ]; then
-        create_skills_manifest > "$bundle_dir/skills-manifest.json"
+        skills_mode=$(get_config_value "skills_sync_mode" 2>/dev/null || echo "manifest")
+        [ -z "$skills_mode" ] && skills_mode="manifest"
+
+        if [ "$skills_mode" = "full" ]; then
+            # Sync full skills content, excluding heavy directories
+            mkdir -p "$bundle_dir/skills"
+            if command -v rsync &>/dev/null; then
+                rsync -a --exclude='node_modules' --exclude='.git' --exclude='__pycache__' \
+                    "$CLAUDE_DIR/skills/" "$bundle_dir/skills/" 2>/dev/null
+            else
+                cp -r "$CLAUDE_DIR/skills" "$bundle_dir/skills"
+                # Remove excluded directories manually
+                find "$bundle_dir/skills" -type d \( -name 'node_modules' -o -name '.git' -o -name '__pycache__' \) -exec rm -rf {} + 2>/dev/null || true
+            fi
+        else
+            # Default: manifest-only behavior
+            create_skills_manifest > "$bundle_dir/skills-manifest.json"
+        fi
     fi
 
     # Add bundle metadata
-    local items_with_manifest=("${BUNDLE_ITEMS[@]}" "skills-manifest.json")
+    local meta_items=("${BUNDLE_ITEMS[@]}" "plugins-config")
+    if [ "$skills_mode" = "full" ]; then
+        meta_items+=("skills")
+    else
+        meta_items+=("skills-manifest.json")
+    fi
     cat > "$bundle_dir/.bundle-meta.json" << EOF
 {
-    "version": "2.1.0",
+    "version": "2.2.0",
     "compression": "xz",
     "created_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
     "device": "$(hostname)",
-    "items": $(printf '%s\n' "${items_with_manifest[@]}" | jq -R . | jq -s .),
-    "skills_mode": "manifest"
+    "items": $(printf '%s\n' "${meta_items[@]}" | jq -R . | jq -s .),
+    "skills_mode": "$skills_mode"
 }
 EOF
 
@@ -593,20 +644,53 @@ create_merged_bundle() {
 
         # Handle skills specially
         if [ "$item" = "skills" ] && [ -d "$CLAUDE_DIR/skills" ]; then
-            create_skills_manifest > "$bundle_dir/skills-manifest.json"
+            local skills_mode_val
+            skills_mode_val=$(get_config_value "skills_sync_mode" 2>/dev/null || echo "manifest")
+            [ -z "$skills_mode_val" ] && skills_mode_val="manifest"
+
+            if [ "$skills_mode_val" = "full" ]; then
+                mkdir -p "$bundle_dir/skills"
+                if command -v rsync &>/dev/null; then
+                    rsync -a --exclude='node_modules' --exclude='.git' --exclude='__pycache__' \
+                        "$CLAUDE_DIR/skills/" "$bundle_dir/skills/" 2>/dev/null
+                else
+                    cp -r "$CLAUDE_DIR/skills" "$bundle_dir/skills"
+                    find "$bundle_dir/skills" -type d \( -name 'node_modules' -o -name '.git' -o -name '__pycache__' \) -exec rm -rf {} + 2>/dev/null || true
+                fi
+            else
+                create_skills_manifest > "$bundle_dir/skills-manifest.json"
+            fi
+        fi
+
+        # Handle plugins-config specially
+        if [ "$item" = "plugins-config" ]; then
+            mkdir -p "$bundle_dir/plugins-config"
+            for pf in known_marketplaces.json blocklist.json; do
+                if [ -f "$CLAUDE_DIR/plugins/$pf" ]; then
+                    cp "$CLAUDE_DIR/plugins/$pf" "$bundle_dir/plugins-config/$pf"
+                fi
+            done
         fi
     done
 
     # Update bundle metadata
-    local items_with_manifest=("${BUNDLE_ITEMS[@]}" "skills-manifest.json")
+    local merged_skills_mode
+    merged_skills_mode=$(get_config_value "skills_sync_mode" 2>/dev/null || echo "manifest")
+    [ -z "$merged_skills_mode" ] && merged_skills_mode="manifest"
+    local meta_items=("${BUNDLE_ITEMS[@]}" "plugins-config")
+    if [ "$merged_skills_mode" = "full" ]; then
+        meta_items+=("skills")
+    else
+        meta_items+=("skills-manifest.json")
+    fi
     cat > "$bundle_dir/.bundle-meta.json" << EOF
 {
-    "version": "2.1.0",
+    "version": "2.2.0",
     "compression": "xz",
     "created_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
     "device": "$(hostname)",
-    "items": $(printf '%s\n' "${items_with_manifest[@]}" | jq -R . | jq -s .),
-    "skills_mode": "manifest",
+    "items": $(printf '%s\n' "${meta_items[@]}" | jq -R . | jq -s .),
+    "skills_mode": "$merged_skills_mode",
     "partial_update": $(printf '%s\n' "${filter_items[@]}" | jq -R . | jq -s .)
 }
 EOF
@@ -693,6 +777,39 @@ extract_settings_bundle() {
         if [ -f "$skills_manifest" ]; then
             cp "$skills_manifest" "$CLAUDE_DIR/skills-manifest.json"
         fi
+
+        # Extract full skills (if present instead of manifest)
+        local skills_full_dir="$temp_dir/claude-settings/skills"
+        if [ -d "$skills_full_dir" ]; then
+            mkdir -p "$CLAUDE_DIR/skills"
+            cp -r "$skills_full_dir/"* "$CLAUDE_DIR/skills/" 2>/dev/null || true
+            log_info "  skills/ restored (full content)"
+        fi
+    fi
+
+    # Handle plugins-config extraction
+    local include_plugins_config=true
+    if [ ${#filter_items[@]} -gt 0 ]; then
+        include_plugins_config=false
+        for f in "${filter_items[@]}"; do
+            if [ "$f" = "plugins-config" ]; then
+                include_plugins_config=true
+                break
+            fi
+        done
+    fi
+
+    if [ "$include_plugins_config" = true ]; then
+        local plugins_config_dir="$temp_dir/claude-settings/plugins-config"
+        if [ -d "$plugins_config_dir" ]; then
+            mkdir -p "$CLAUDE_DIR/plugins"
+            for pf in known_marketplaces.json blocklist.json; do
+                if [ -f "$plugins_config_dir/$pf" ]; then
+                    cp "$plugins_config_dir/$pf" "$CLAUDE_DIR/plugins/$pf"
+                    log_info "  plugins/$pf restored"
+                fi
+            done
+        fi
     fi
 
     # Cleanup
@@ -714,6 +831,19 @@ get_bundle_size_estimate() {
             total=$((total + size))
         fi
     done
+    # Plugin config files
+    for pf in known_marketplaces.json blocklist.json; do
+        if [ -f "$CLAUDE_DIR/plugins/$pf" ]; then
+            total=$((total + $(du -k "$CLAUDE_DIR/plugins/$pf" 2>/dev/null | cut -f1)))
+        fi
+    done
+    # Skills (full or manifest estimate)
+    local skills_mode
+    skills_mode=$(get_config_value "skills_sync_mode" 2>/dev/null || echo "manifest")
+    [ -z "$skills_mode" ] && skills_mode="manifest"
+    if [ "$skills_mode" = "full" ] && [ -d "$CLAUDE_DIR/skills" ]; then
+        total=$((total + $(du -sk "$CLAUDE_DIR/skills" 2>/dev/null | cut -f1)))
+    fi
     echo "$total"
 }
 
@@ -748,6 +878,16 @@ create_backup() {
     [ -d "$CLAUDE_DIR/skills" ] && cp -r "$CLAUDE_DIR/skills" "$backup_path/"
     [ -d "$CLAUDE_DIR/agents" ] && cp -r "$CLAUDE_DIR/agents" "$backup_path/"
     [ -d "$CLAUDE_DIR/commands" ] && cp -r "$CLAUDE_DIR/commands" "$backup_path/"
+    [ -d "$CLAUDE_DIR/rules" ] && cp -r "$CLAUDE_DIR/rules" "$backup_path/"
+    [ -d "$CLAUDE_DIR/hooks" ] && cp -r "$CLAUDE_DIR/hooks" "$backup_path/"
+
+    # Backup plugin config files
+    for pf in known_marketplaces.json blocklist.json; do
+        if [ -f "$CLAUDE_DIR/plugins/$pf" ]; then
+            mkdir -p "$backup_path/plugins-config"
+            cp "$CLAUDE_DIR/plugins/$pf" "$backup_path/plugins-config/$pf"
+        fi
+    done
 
     # Save metadata
     cat > "$backup_path/metadata.json" << EOF
@@ -785,6 +925,8 @@ get_local_manifest() {
         --arg skills "$(get_dir_hash "$CLAUDE_DIR/skills")" \
         --arg agents "$(get_dir_hash "$CLAUDE_DIR/agents")" \
         --arg commands "$(get_dir_hash "$CLAUDE_DIR/commands")" \
+        --arg rules "$(get_dir_hash "$CLAUDE_DIR/rules")" \
+        --arg hooks "$(get_dir_hash "$CLAUDE_DIR/hooks")" \
         --arg mcp "$(get_file_hash "$HOME/.claude.json")" \
         --arg device "$(hostname)" \
         --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -795,6 +937,8 @@ get_local_manifest() {
                 "skills": $skills,
                 "agents": $agents,
                 "commands": $commands,
+                "rules": $rules,
+                "hooks": $hooks,
                 "mcp_servers": $mcp
             },
             "device": $device,
@@ -807,7 +951,7 @@ get_local_manifest() {
 # === Selective Sync ===
 
 # Valid items for --only flag
-VALID_SYNC_ITEMS=("settings.json" "CLAUDE.md" "agents" "commands" "skills")
+VALID_SYNC_ITEMS=("settings.json" "CLAUDE.md" "agents" "commands" "skills" "rules" "hooks" "plugins-config")
 
 # Validate --only items
 validate_only_items() {

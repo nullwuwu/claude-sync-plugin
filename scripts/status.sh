@@ -105,6 +105,29 @@ for item in "${BUNDLE_ITEMS[@]}"; do
     fi
 done
 
+# Show plugin config files
+echo "│"
+echo "│ Plugin config files:"
+for pf in known_marketplaces.json blocklist.json; do
+    if [ -f "$CLAUDE_DIR/plugins/$pf" ]; then
+        pf_size=$(ls -lh "$CLAUDE_DIR/plugins/$pf" 2>/dev/null | awk '{print $5}')
+        echo "│ ✓ plugins/$pf ($pf_size)"
+    else
+        echo "│ ✗ plugins/$pf (not found)"
+    fi
+done
+
+# Show skills sync mode
+skills_mode=$(get_config_value "skills_sync_mode" 2>/dev/null || echo "manifest")
+[ -z "$skills_mode" ] && skills_mode="manifest"
+echo "│"
+echo "│ Skills sync mode: $skills_mode"
+if [ "$skills_mode" = "full" ]; then
+    check_dir "$CLAUDE_DIR/skills" "skills (full sync)"
+else
+    echo "│ ○ skills (manifest-only — metadata synced, install locally)"
+fi
+
 # Show estimated bundle size
 raw_size=$(get_bundle_size_estimate)
 echo "│"
