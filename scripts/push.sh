@@ -160,25 +160,24 @@ restore_original_settings() {
     fi
 }
 # Update trap to also restore settings on exit
-trap "restore_original_settings; rm -rf $TEMP_DIR" EXIT
+trap "restore_original_settings; release_lock; rm -rf $TEMP_DIR" EXIT
 
 # Create the bundle (with selective merge if --only specified)
 if [ ${#ONLY_ITEMS[@]} -gt 0 ]; then
     log_info "Selective push: merging with existing remote..."
 
-    # Fetch existing bundle to merge with
-    existing_gist=$(get_gist 2>/dev/null || echo "{}")
+    # Use pre-fetched gist data to get existing bundle for merge
     existing_bundle=""
 
     # Check if remote has a bundle
-    has_bundle=$(echo "$existing_gist" | grep -o '"settings-bundle.tar.xz.b64"' | head -1)
+    has_bundle=$(echo "$GIST_DATA" | grep -o '"settings-bundle.tar.xz.b64"' | head -1)
     if [ -n "$has_bundle" ]; then
-        truncated=$(echo "$existing_gist" | grep -o '"truncated": *true' | head -1)
+        truncated=$(echo "$GIST_DATA" | grep -o '"truncated": *true' | head -1)
         if [ -n "$truncated" ]; then
-            raw_url=$(echo "$existing_gist" | grep -o '"raw_url": *"[^"]*settings-bundle[^"]*"' | head -1 | sed 's/.*"raw_url": *"\([^"]*\)".*/\1/')
+            raw_url=$(echo "$GIST_DATA" | grep -o '"raw_url": *"[^"]*settings-bundle[^"]*"' | head -1 | sed 's/.*"raw_url": *"\([^"]*\)".*/\1/')
             existing_bundle=$(curl -s -H "Authorization: token $(get_config_value github_token)" "$raw_url")
         else
-            existing_bundle=$(echo "$existing_gist" | jq -r '.files["settings-bundle.tar.xz.b64"].content // empty' 2>/dev/null)
+            existing_bundle=$(echo "$GIST_DATA" | jq -r '.files["settings-bundle.tar.xz.b64"].content // empty' 2>/dev/null)
         fi
     fi
 
@@ -232,10 +231,9 @@ fi
 echo ""
 log_info "Ready to push to Gist: $gist_id"
 
-# Conflict detection
+# Conflict detection (using pre-fetched GIST_DATA)
 log_info "Checking for conflicts..."
-existing_gist_check=$(get_gist 2>/dev/null || echo "{}")
-remote_time=$(get_remote_timestamp "$existing_gist_check")
+remote_time=$(get_remote_timestamp "$GIST_DATA")
 last_sync=$(get_config_value "last_sync")
 
 if [ -n "$remote_time" ] && [ -n "$last_sync" ]; then
@@ -282,10 +280,9 @@ log_info "Uploading to GitHub Gist..."
 # Save bundle to temp file to avoid argument length issues
 echo "$bundle_content" > "$TEMP_DIR/bundle.txt"
 
-# Fetch existing gist to get sync history
-log_info "Fetching existing sync history..."
-existing_gist=$(get_gist 2>/dev/null || echo "{}")
-existing_history=$(get_sync_history_from_gist "$existing_gist")
+# Extract sync history from pre-fetched gist data
+log_info "Reading sync history..."
+existing_history=$(get_sync_history_from_gist "$GIST_DATA")
 if [ -z "$existing_history" ] || [ "$existing_history" = "null" ]; then
     existing_history="[]"
 fi

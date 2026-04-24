@@ -5,6 +5,7 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/utils.sh"
 source "$SCRIPT_DIR/merge.sh"
+source "$SCRIPT_DIR/crypto.sh"
 
 # Parse arguments
 FORCE=false
@@ -51,7 +52,10 @@ fi
 
 # Create temp directory
 TEMP_DIR=$(mktemp -d)
-trap "rm -rf $TEMP_DIR" EXIT
+trap "release_lock; rm -rf $TEMP_DIR" EXIT
+
+# Acquire lock to prevent concurrent operations
+acquire_lock || exit 1
 
 # Validate --only items if specified
 if [ "$ONLY_SPECIFIED" = true ]; then
@@ -150,7 +154,7 @@ if [ "$SHOW_DIFF" = true ]; then
     truncated=$(jq -r --arg fn "$BUNDLE_FILENAME" '.files[$fn].truncated // false' "$TEMP_DIR/gist_metadata.json")
     if [ "$truncated" = "true" ]; then
         raw_url=$(jq -r --arg fn "$BUNDLE_FILENAME" '.files[$fn].raw_url' "$TEMP_DIR/gist_metadata.json")
-        curl -s "$raw_url" > "$TEMP_DIR/bundle.txt"
+        curl -sH "Authorization: token $(get_config_value github_token)" "$raw_url" > "$TEMP_DIR/bundle.txt"
     else
         jq -r --arg fn "$BUNDLE_FILENAME" '.files[$fn].content // empty' "$TEMP_DIR/gist_metadata.json" > "$TEMP_DIR/bundle.txt"
     fi
@@ -252,7 +256,7 @@ if [ "$truncated" = "true" ]; then
     # File is truncated, fetch from raw_url
     raw_url=$(jq -r --arg fn "$BUNDLE_FILENAME" '.files[$fn].raw_url' "$TEMP_DIR/gist_metadata.json")
     log_info "Bundle truncated in API response, fetching full content..."
-    curl -s "$raw_url" > "$TEMP_DIR/bundle.txt"
+    curl -sH "Authorization: token $(get_config_value github_token)" "$raw_url" > "$TEMP_DIR/bundle.txt"
 else
     # File is not truncated, extract from metadata
     jq -r --arg fn "$BUNDLE_FILENAME" '.files[$fn].content // empty' "$TEMP_DIR/gist_metadata.json" > "$TEMP_DIR/bundle.txt"
@@ -266,6 +270,26 @@ fi
 
 downloaded_size=$(wc -c < "$TEMP_DIR/bundle.txt" | tr -d ' ')
 log_success "Downloaded ${downloaded_size} bytes"
+
+# Decrypt bundle if encrypted
+ENCRYPTED=$(echo "$manifest_content" | jq -r '.encrypted // false')
+if [ "$ENCRYPTED" = "true" ]; then
+    if ! command -v age &>/dev/null; then
+        log_error "Bundle is encrypted but age is not installed."
+        log_error "Install: brew install age (macOS) or apt install age (Linux)"
+        exit 1
+    fi
+    log_info "Bundle is encrypted. Decrypting..."
+    PASSPHRASE=$(prompt_passphrase)
+    # Decode base64 -> encrypted binary, decrypt, re-encode
+    base64 -d < "$TEMP_DIR/bundle.txt" > "$TEMP_DIR/bundle.age"
+    if ! decrypt_bundle "$TEMP_DIR/bundle.age" "$TEMP_DIR/bundle.bin" "$PASSPHRASE"; then
+        log_error "Decryption failed. Wrong passphrase?"
+        exit 1
+    fi
+    base64 < "$TEMP_DIR/bundle.bin" > "$TEMP_DIR/bundle.txt"
+    log_success "Bundle decrypted successfully"
+fi
 
 # Extract bundle
 log_info "Extracting bundle..."
@@ -314,8 +338,8 @@ if [ "$show_skills_guidance" = true ] && [ -f "$CLAUDE_DIR/skills-manifest.json"
 fi
 
 # Update last sync time
-set_config_value "last_sync" "\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\""
-set_config_value "last_pull_from" "\"$remote_device\""
+set_config_value "last_sync" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+set_config_value "last_pull_from" "$remote_device"
 
 echo ""
 log_success "Pull complete!"

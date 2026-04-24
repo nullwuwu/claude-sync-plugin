@@ -85,14 +85,34 @@ get_config_value() {
 set_config_value() {
     local key="$1"
     local value="$2"
+    local config
+    config=$(read_config)
     ensure_config_dir
 
-    if config_exists; then
-        local tmp=$(mktemp)
-        jq ".$key = $value" "$CONFIG_FILE" > "$tmp" && mv "$tmp" "$CONFIG_FILE"
-    else
-        echo "{\"$key\": $value}" > "$CONFIG_FILE"
-    fi
+    # Handle dotted keys (e.g., "encryption.enabled")
+    # Build jq path from dotted key
+    local jq_path
+    jq_path=$(printf '%s' "$key" | sed 's/\./][/g; s/^/.[/; s/$/]/')
+
+    # Auto-detect type
+    case "$value" in
+        true|false|null)
+            config=$(echo "$config" | jq "$jq_path = $value")
+            ;;
+        [0-9]*)
+            if echo "$value" | grep -qE '^[0-9]+(\.[0-9]+)?$'; then
+                config=$(echo "$config" | jq "$jq_path = $value")
+            else
+                config=$(echo "$config" | jq --arg v "$value" "$jq_path = \$v")
+            fi
+            ;;
+        *)
+            config=$(echo "$config" | jq --arg v "$value" "$jq_path = \$v")
+            ;;
+    esac
+
+    echo "$config" > "$CONFIG_FILE"
+    chmod 600 "$CONFIG_FILE"
 }
 
 save_config() {
@@ -638,6 +658,17 @@ extract_settings_bundle() {
                 # Directory: remove existing and copy
                 rm -rf "$dst"
                 cp -r "$src" "$dst"
+            elif [ "$item" = "settings.json" ] && [ "$CLAUDE_SYNC_OVERWRITE" != "true" ] && [ -f "$dst" ] && type deep_merge_json &>/dev/null; then
+                # Deep merge settings.json: remote wins for shared keys, local-only keys preserved
+                local merge_tmp
+                merge_tmp=$(mktemp)
+                if deep_merge_json "$dst" "$src" "$merge_tmp"; then
+                    cp "$merge_tmp" "$dst"
+                else
+                    # Fallback to direct copy if merge fails
+                    cp "$src" "$dst"
+                fi
+                rm -f "$merge_tmp"
             else
                 # File: copy directly
                 cp "$src" "$dst"
@@ -904,6 +935,28 @@ compare_sync_times() {
     fi
 }
 
+# === Lock File ===
+
+LOCK_FILE="${CONFIG_DIR:-.}/.sync.lock"
+
+acquire_lock() {
+    if [ -f "$LOCK_FILE" ]; then
+        local pid
+        pid=$(cat "$LOCK_FILE" 2>/dev/null)
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            log_error "Another sync operation is running (PID $pid)"
+            return 1
+        fi
+        # Stale lock file — remove it
+        rm -f "$LOCK_FILE"
+    fi
+    echo $$ > "$LOCK_FILE"
+}
+
+release_lock() {
+    rm -f "$LOCK_FILE"
+}
+
 # === Main check ===
 
 check_dependencies() {
@@ -920,5 +973,12 @@ check_dependencies() {
         log_info "Please install them and try again."
         return 1
     fi
+
+    # Optional dependency: age (for encryption)
+    if ! command -v age &>/dev/null; then
+        log_warn "age not installed — encryption will be unavailable"
+        log_warn "Install: brew install age (macOS) or apt install age (Linux)"
+    fi
+
     return 0
 }
