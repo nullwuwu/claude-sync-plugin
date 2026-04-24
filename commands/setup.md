@@ -48,4 +48,11 @@ Ask the user for their GitHub token, then:
    ```
    Set file permissions to 600.
 
-5. **Confirm success** and tell user to run `/claude-settings-sync:push` or `/claude-settings-sync:pull` next.
+5. **Configure encryption** (if `age` is installed):
+   - Ask: "Enable end-to-end encryption? (recommended)"
+   - If yes, prompt for a passphrase (min 8 characters, confirmed twice)
+   - Generate an age keypair and store the identity file at `~/.claude/plugins-config/age-identity.txt` (permissions 600)
+   - Store `encryption.enabled`, `encryption.method`, `encryption.passphrase_hash`, and `encryption.age_public_key` in config
+   - If `age` is not installed, warn the user and skip encryption setup
+
+6. **Confirm success** and tell user to run `/claude-settings-sync:push` or `/claude-settings-sync:pull` next.
