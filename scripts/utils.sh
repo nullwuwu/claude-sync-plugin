@@ -90,9 +90,9 @@ set_config_value() {
     ensure_config_dir
 
     # Handle dotted keys (e.g., "encryption.enabled")
-    # Build jq path from dotted key
+    # Build jq path from dotted key: encryption.enabled -> .["encryption"]["enabled"]
     local jq_path
-    jq_path=$(printf '%s' "$key" | sed 's/\./][/g; s/^/.[/; s/$/]/')
+    jq_path=$(printf '%s' "$key" | sed 's/\./"]["/g; s/^/.["/' | sed 's/$/"]/')
 
     # Auto-detect type
     case "$value" in

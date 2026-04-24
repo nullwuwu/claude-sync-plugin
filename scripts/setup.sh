@@ -3,6 +3,7 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/utils.sh"
+source "$SCRIPT_DIR/crypto.sh"
 
 echo ""
 echo -e "${CYAN}╔════════════════════════════════════════════════════════════╗${NC}"
@@ -97,6 +98,22 @@ fi
 log_info "Saving configuration..."
 save_config "$token" "$gist_id"
 log_success "Configuration saved to $CONFIG_FILE"
+
+# Encryption setup
+echo ""
+if command -v age &>/dev/null; then
+    read -p "Enable end-to-end encryption? (recommended) [Y/n]: " enable_encrypt
+    if [ "$enable_encrypt" != "n" ] && [ "$enable_encrypt" != "N" ]; then
+        PASSPHRASE=$(prompt_passphrase_new) || exit 1
+        setup_encryption "$PASSPHRASE"
+        log_success "Encryption enabled. Remember your passphrase — it cannot be recovered!"
+    else
+        log_warn "Encryption disabled. Settings stored in plaintext on GitHub Gist."
+    fi
+else
+    log_warn "age not installed — encryption unavailable."
+    log_warn "Install: brew install age (macOS) or apt install age (Linux)"
+fi
 
 echo ""
 echo -e "${GREEN}╔════════════════════════════════════════════════════════════╗${NC}"
