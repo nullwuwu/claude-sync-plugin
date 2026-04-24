@@ -72,8 +72,15 @@ if ! jq -e '.files' "$TEMP_DIR/gist_metadata.json" > /dev/null 2>&1; then
     exit 1
 fi
 
-# Check for bundle format (v2.0)
-has_bundle=$(jq -e '.files["settings-bundle.tar.gz.b64"]' "$TEMP_DIR/gist_metadata.json" > /dev/null 2>&1 && echo "true" || echo "false")
+# Check for bundle format (v2.0) - try new name first, fall back to old name
+BUNDLE_FILENAME="settings-bundle.tar.xz.b64"
+has_bundle=$(jq -e ".files[\"$BUNDLE_FILENAME\"]" "$TEMP_DIR/gist_metadata.json" > /dev/null 2>&1 && echo "true" || echo "false")
+
+if [ "$has_bundle" != "true" ]; then
+    # Fall back to old filename (pre-2.0.0 gists used .tar.gz.b64 even though compression was xz)
+    BUNDLE_FILENAME="settings-bundle.tar.gz.b64"
+    has_bundle=$(jq -e ".files[\"$BUNDLE_FILENAME\"]" "$TEMP_DIR/gist_metadata.json" > /dev/null 2>&1 && echo "true" || echo "false")
+fi
 
 if [ "$has_bundle" != "true" ]; then
     log_error "No settings bundle found in Gist."
@@ -137,12 +144,12 @@ if [ "$SHOW_DIFF" = true ]; then
     echo ""
 
     # Download and extract to temp for comparison
-    truncated=$(jq -r '.files["settings-bundle.tar.gz.b64"].truncated // false' "$TEMP_DIR/gist_metadata.json")
+    truncated=$(jq -r --arg fn "$BUNDLE_FILENAME" '.files[$fn].truncated // false' "$TEMP_DIR/gist_metadata.json")
     if [ "$truncated" = "true" ]; then
-        raw_url=$(jq -r '.files["settings-bundle.tar.gz.b64"].raw_url' "$TEMP_DIR/gist_metadata.json")
+        raw_url=$(jq -r --arg fn "$BUNDLE_FILENAME" '.files[$fn].raw_url' "$TEMP_DIR/gist_metadata.json")
         curl -s "$raw_url" > "$TEMP_DIR/bundle.txt"
     else
-        jq -r '.files["settings-bundle.tar.gz.b64"].content // empty' "$TEMP_DIR/gist_metadata.json" > "$TEMP_DIR/bundle.txt"
+        jq -r --arg fn "$BUNDLE_FILENAME" '.files[$fn].content // empty' "$TEMP_DIR/gist_metadata.json" > "$TEMP_DIR/bundle.txt"
     fi
 
     # Extract to temp
@@ -236,16 +243,16 @@ cleanup_old_backups
 # Get bundle content (handle truncated files via raw_url)
 log_info "Downloading bundle..."
 
-truncated=$(jq -r '.files["settings-bundle.tar.gz.b64"].truncated // false' "$TEMP_DIR/gist_metadata.json")
+truncated=$(jq -r --arg fn "$BUNDLE_FILENAME" '.files[$fn].truncated // false' "$TEMP_DIR/gist_metadata.json")
 
 if [ "$truncated" = "true" ]; then
     # File is truncated, fetch from raw_url
-    raw_url=$(jq -r '.files["settings-bundle.tar.gz.b64"].raw_url' "$TEMP_DIR/gist_metadata.json")
+    raw_url=$(jq -r --arg fn "$BUNDLE_FILENAME" '.files[$fn].raw_url' "$TEMP_DIR/gist_metadata.json")
     log_info "Bundle truncated in API response, fetching full content..."
     curl -s "$raw_url" > "$TEMP_DIR/bundle.txt"
 else
     # File is not truncated, extract from metadata
-    jq -r '.files["settings-bundle.tar.gz.b64"].content // empty' "$TEMP_DIR/gist_metadata.json" > "$TEMP_DIR/bundle.txt"
+    jq -r --arg fn "$BUNDLE_FILENAME" '.files[$fn].content // empty' "$TEMP_DIR/gist_metadata.json" > "$TEMP_DIR/bundle.txt"
 fi
 
 # Verify bundle was downloaded

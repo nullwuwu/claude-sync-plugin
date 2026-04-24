@@ -121,7 +121,7 @@ if [ -n "$gist_id" ]; then
 
     if echo "$gist_data" | jq -e '.files' > /dev/null 2>&1; then
         # Check for v2.0 bundle format
-        has_bundle=$(echo "$gist_data" | jq -e '.files["settings-bundle.tar.gz.b64"]' > /dev/null 2>&1 && echo "true" || echo "false")
+        has_bundle=$(echo "$gist_data" | jq -e '.files["settings-bundle.tar.xz.b64"] // .files["settings-bundle.tar.gz.b64"]' > /dev/null 2>&1 && echo "true" || echo "false")
 
         # Get manifest
         manifest=$(echo "$gist_data" | jq -r '.files["manifest.json"].content // "{}"')

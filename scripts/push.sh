@@ -125,14 +125,14 @@ if [ ${#ONLY_ITEMS[@]} -gt 0 ]; then
     existing_bundle=""
 
     # Check if remote has a bundle
-    has_bundle=$(echo "$existing_gist" | grep -o '"settings-bundle.tar.gz.b64"' | head -1)
+    has_bundle=$(echo "$existing_gist" | grep -o '"settings-bundle.tar.xz.b64"' | head -1)
     if [ -n "$has_bundle" ]; then
         truncated=$(echo "$existing_gist" | grep -o '"truncated": *true' | head -1)
         if [ -n "$truncated" ]; then
             raw_url=$(echo "$existing_gist" | grep -o '"raw_url": *"[^"]*settings-bundle[^"]*"' | head -1 | sed 's/.*"raw_url": *"\([^"]*\)".*/\1/')
             existing_bundle=$(curl -s -H "Authorization: token $(get_config_value github_token)" "$raw_url")
         else
-            existing_bundle=$(echo "$existing_gist" | jq -r '.files["settings-bundle.tar.gz.b64"].content // empty' 2>/dev/null)
+            existing_bundle=$(echo "$existing_gist" | jq -r '.files["settings-bundle.tar.xz.b64"].content // empty' 2>/dev/null)
         fi
     fi
 
@@ -244,7 +244,7 @@ jq -n --arg manifest "$(cat "$TEMP_DIR/manifest.json")" \
 
 # Add bundle content using slurpfile to avoid argument limits
 jq --slurpfile bundle <(jq -Rs . < "$TEMP_DIR/bundle.txt") \
-    '.files["settings-bundle.tar.gz.b64"] = {"content": $bundle[0]}' \
+    '.files["settings-bundle.tar.xz.b64"] = {"content": $bundle[0]}' \
     "$TEMP_DIR/payload.json" > "$TEMP_DIR/payload_final.json"
 mv "$TEMP_DIR/payload_final.json" "$TEMP_DIR/payload.json"
 

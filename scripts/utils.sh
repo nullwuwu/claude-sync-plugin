@@ -104,18 +104,8 @@ save_config() {
 {
   "github_token": "$token",
   "gist_id": "$gist_id",
-  "sync_items": {
-    "settings": true,
-    "claude_md": true,
-    "skills": true,
-    "agents": true,
-    "commands": true,
-    "mcp_servers": false
-  },
   "auto_sync": {
-    "pull_on_start": false,
-    "push_on_end": false,
-    "confirm_before_overwrite": true
+    "pull_on_start": false
   },
   "backup": {
     "keep_local_backups": 5,
@@ -699,7 +689,7 @@ get_bundle_size_estimate() {
 get_dir_hash() {
     local dir="$1"
     if [ -d "$dir" ]; then
-        find "$dir" -type f -exec cat {} \; 2>/dev/null | \
+        find "$dir" -type f | sort | xargs cat 2>/dev/null | \
             if command -v md5sum &> /dev/null; then
                 md5sum | cut -d' ' -f1
             else
@@ -708,28 +698,6 @@ get_dir_hash() {
     else
         echo ""
     fi
-}
-
-# Create tarball of directory and base64 encode it
-pack_directory() {
-    local dir="$1"
-    if [ -d "$dir" ] && [ "$(ls -A "$dir" 2>/dev/null)" ]; then
-        tar -czf - -C "$(dirname "$dir")" "$(basename "$dir")" 2>/dev/null | base64
-    else
-        echo ""
-    fi
-}
-
-# Decode base64 and extract tarball
-unpack_directory() {
-    local content="$1"
-    local target_dir="$2"
-
-    if [ -n "$content" ] && [ "$content" != "null" ]; then
-        echo "$content" | base64 -d | tar -xzf - -C "$(dirname "$target_dir")" 2>/dev/null
-        return $?
-    fi
-    return 1
 }
 
 # === Backup Operations ===
