@@ -4,11 +4,13 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/utils.sh"
+source "$SCRIPT_DIR/merge.sh"
 
 # Parse arguments
 FORCE=false
 DRY_RUN=false
 SHOW_DIFF=false
+OVERWRITE=false
 ONLY_ITEMS=()
 ONLY_SPECIFIED=false
 for arg in "$@"; do
@@ -16,6 +18,7 @@ for arg in "$@"; do
         --force) FORCE=true ;;
         --dry-run) DRY_RUN=true ;;
         --diff) SHOW_DIFF=true ;;
+        --overwrite) OVERWRITE=true ;;
         --only=*)
             ONLY_SPECIFIED=true
             IFS=',' read -ra ONLY_ITEMS <<< "${arg#*=}"
@@ -272,6 +275,9 @@ mkdir -p "$CLAUDE_DIR"
 mkdir -p "$CLAUDE_DIR/skills"
 mkdir -p "$CLAUDE_DIR/agents"
 mkdir -p "$CLAUDE_DIR/commands"
+
+# Export overwrite flag so extract_settings_bundle can decide merge vs copy
+export CLAUDE_SYNC_OVERWRITE="$OVERWRITE"
 
 # Extract using the utility function (with optional filter)
 if [ ${#ONLY_ITEMS[@]} -gt 0 ]; then

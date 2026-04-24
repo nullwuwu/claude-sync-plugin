@@ -4,16 +4,22 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/utils.sh"
+source "$SCRIPT_DIR/crypto.sh"
+source "$SCRIPT_DIR/sanitize.sh"
 
 # Parse arguments
 FORCE=false
 DRY_RUN=false
+NO_ENCRYPT=false
+INCLUDE_SECRETS=false
 ONLY_ITEMS=()
 ONLY_SPECIFIED=false
 for arg in "$@"; do
     case $arg in
         --force) FORCE=true ;;
         --dry-run) DRY_RUN=true ;;
+        --no-encrypt) NO_ENCRYPT=true ;;
+        --include-secrets) INCLUDE_SECRETS=true ;;
         --only=*)
             ONLY_SPECIFIED=true
             IFS=',' read -ra ONLY_ITEMS <<< "${arg#*=}"
@@ -52,7 +58,14 @@ fi
 
 # Create temp directory
 TEMP_DIR=$(mktemp -d)
-trap "rm -rf $TEMP_DIR" EXIT
+trap "release_lock; rm -rf $TEMP_DIR" EXIT
+
+# Acquire lock to prevent concurrent operations
+acquire_lock || exit 1
+
+# Fetch gist data once for reuse (conflict detection, --only merge, sync history)
+log_info "Fetching remote gist data..."
+GIST_DATA=$(get_gist 2>/dev/null || echo "{}")
 
 # Validate --only items if specified
 if [ "$ONLY_SPECIFIED" = true ]; then
@@ -116,6 +129,39 @@ echo ""
 log_info "Estimated raw size: ${raw_size}KB"
 log_info "Creating compressed bundle (xz -9)..."
 
+# Sanitize settings.json before bundling (work on a copy, never touch original)
+SANITIZED_SETTINGS=false
+ORIGINAL_SETTINGS_BACKUP=""
+if [ "$INCLUDE_SECRETS" = true ]; then
+    log_warn "Including secrets in sync (--include-secrets). Sensitive keys will NOT be stripped."
+elif [ -f "$CLAUDE_DIR/settings.json" ]; then
+    REMOVED_COUNT=$(sanitize_json_preview "$CLAUDE_DIR/settings.json" 2>/dev/null | wc -l | tr -d ' ')
+    if [ "$REMOVED_COUNT" -gt 0 ]; then
+        log_info "Stripping $REMOVED_COUNT sensitive key(s) from settings.json"
+        if [ "$DRY_RUN" = true ]; then
+            log_info "[DRY RUN] Keys that would be stripped:"
+            sanitize_json_preview "$CLAUDE_DIR/settings.json" 2>/dev/null | while read -r key; do
+                echo "    - $key"
+            done
+        fi
+        # Stage a sanitized copy: back up original, replace with sanitized version
+        ORIGINAL_SETTINGS_BACKUP="$TEMP_DIR/settings.json.original"
+        cp "$CLAUDE_DIR/settings.json" "$ORIGINAL_SETTINGS_BACKUP"
+        sanitize_json "$ORIGINAL_SETTINGS_BACKUP" "$TEMP_DIR/settings.json.sanitized"
+        cp "$TEMP_DIR/settings.json.sanitized" "$CLAUDE_DIR/settings.json"
+        SANITIZED_SETTINGS=true
+    fi
+fi
+
+# Restore original settings.json after bundle creation (defined as function for trap)
+restore_original_settings() {
+    if [ "$SANITIZED_SETTINGS" = true ] && [ -n "$ORIGINAL_SETTINGS_BACKUP" ] && [ -f "$ORIGINAL_SETTINGS_BACKUP" ]; then
+        cp "$ORIGINAL_SETTINGS_BACKUP" "$CLAUDE_DIR/settings.json"
+    fi
+}
+# Update trap to also restore settings on exit
+trap "restore_original_settings; rm -rf $TEMP_DIR" EXIT
+
 # Create the bundle (with selective merge if --only specified)
 if [ ${#ONLY_ITEMS[@]} -gt 0 ]; then
     log_info "Selective push: merging with existing remote..."
@@ -141,10 +187,39 @@ else
     bundle_content=$(create_settings_bundle)
 fi
 
+# Restore original settings.json immediately after bundle creation
+restore_original_settings
+
 bundle_size=$(echo "$bundle_content" | wc -c | tr -d ' ')
 bundle_size_kb=$((bundle_size / 1024))
 
 log_success "Compressed bundle size: ${bundle_size_kb}KB (base64 encoded)"
+
+# Encrypt bundle if encryption is enabled
+BUNDLE_ENCRYPTED=false
+if [ "$NO_ENCRYPT" != true ] && is_encryption_enabled; then
+    if ! check_age_installed; then
+        log_error "Encryption is enabled but age is not installed. Use --no-encrypt to skip."
+        exit 1
+    fi
+    log_info "Encrypting bundle..."
+    PASSPHRASE=$(prompt_passphrase)
+    if ! verify_passphrase "$PASSPHRASE"; then
+        log_error "Passphrase does not match stored hash. Aborting."
+        exit 1
+    fi
+    # Decode base64 -> binary, encrypt, re-encode to base64
+    echo "$bundle_content" | base64 -d > "$TEMP_DIR/bundle.bin"
+    if ! encrypt_bundle "$TEMP_DIR/bundle.bin" "$TEMP_DIR/bundle.bin.age" "$PASSPHRASE"; then
+        log_error "Encryption failed."
+        exit 1
+    fi
+    bundle_content=$(base64 < "$TEMP_DIR/bundle.bin.age")
+    bundle_size=$(echo "$bundle_content" | wc -c | tr -d ' ')
+    bundle_size_kb=$((bundle_size / 1024))
+    BUNDLE_ENCRYPTED=true
+    log_success "Bundle encrypted (${bundle_size_kb}KB)"
+fi
 
 # Dry run check
 if [ "$DRY_RUN" = true ]; then
@@ -229,7 +304,8 @@ cat > "$TEMP_DIR/manifest.json" << EOF
     "timestamp": "$push_timestamp",
     "items": $(printf '%s\n' "${BUNDLE_ITEMS[@]}" | jq -R . | jq -s .),
     "bundle_size_bytes": $bundle_size,
-    "skill_count": $skill_count
+    "skill_count": $skill_count,
+    "encrypted": $BUNDLE_ENCRYPTED
 }
 EOF
 
@@ -253,8 +329,8 @@ result=$(update_gist_from_file "$TEMP_DIR/payload.json")
 
 if echo "$result" | jq -e '.id' > /dev/null 2>&1; then
     # Update last sync time
-    set_config_value "last_sync" "\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\""
-    set_config_value "last_sync_device" "\"$(hostname)\""
+    set_config_value "last_sync" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    set_config_value "last_sync_device" "$(hostname)"
 
     echo ""
     log_success "Push complete!"

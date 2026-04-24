@@ -1,0 +1,48 @@
+{
+  "version": "1.0.0",
+  "description": "Patterns for identifying sensitive keys to strip before sync",
+  "sensitive_key_patterns": [
+    "*_TOKEN",
+    "*_KEY",
+    "*_SECRET",
+    "*_PASSWORD",
+    "*_CREDENTIAL*",
+    "ANTHROPIC_*",
+    "OPENAI_*",
+    "AWS_*",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "apiKey",
+    "api_key",
+    "authToken",
+    "auth_token",
+    "privateKey",
+    "private_key",
+    "secretKey",
+    "secret_key",
+    "password",
+    "passwd"
+  ],
+  "sensitive_value_patterns": [
+    "sk-ant-*",
+    "sk-*",
+    "ghp_*",
+    "gho_*",
+    "github_pat_*",
+    "xoxb-*",
+    "xoxp-*",
+    "AKIA*"
+  ],
+  "safe_keys": [
+    "MY_CUSTOM_SETTING",
+    "NODE_ENV",
+    "PATH",
+    "EDITOR",
+    "SHELL",
+    "LANG",
+    "LC_*",
+    "TERM",
+    "HOME",
+    "USER"
+  ]
+}
